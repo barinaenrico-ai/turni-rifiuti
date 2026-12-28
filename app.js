@@ -7,7 +7,7 @@
   const DEMO = !CFG.API_URL || /[?&]demo=1/.test(location.search);
   const NATIVO = !!window.Android; // dentro l'app Android (.apk)
   const $app = document.getElementById('app');
-  const VERSIONE = '1.7.1';
+  const VERSIONE = '1.9';
   const AUTORE = 'Enrico Barina';
 
   /* ---------------- stato e memoria locale ---------------- */
@@ -85,18 +85,29 @@
   }
 
   /* ---------------- comunicazione col foglio ---------------- */
+  // Ogni richiesta ha un tempo massimo: dopo la sospensione del telefono una connessione
+  // può restare "appesa" senza dare né risposta né errore.
+  async function conTempoMassimo(url, opz, secondi) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), secondi * 1000);
+    try {
+      const r = await fetch(url, Object.assign({ signal: ctrl.signal, cache: 'no-store' }, opz || {}));
+      return await r.json();
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('il motore non ha risposto in tempo');
+      throw e;
+    } finally { clearTimeout(t); }
+  }
   async function carica(pin) {
     if (DEMO) return demo.dati();
-    const r = await fetch(CFG.API_URL + '?pin=' + encodeURIComponent(pin) + '&t=' + Date.now());
-    const j = await r.json();
+    const j = await conTempoMassimo(CFG.API_URL + '?pin=' + encodeURIComponent(pin) + '&t=' + Date.now(), null, 20);
     if (!j.ok) throw new Error(j.errore || 'Errore');
     return j;
   }
   async function invia(body) {
     if (DEMO) return demo.azione(body);
     // text/plain evita la richiesta preliminare CORS, non supportata da Apps Script
-    const r = await fetch(CFG.API_URL, { method: 'POST', body: JSON.stringify(Object.assign({ pin: S.pin, nome: S.me }, body)) });
-    const j = await r.json();
+    const j = await conTempoMassimo(CFG.API_URL, { method: 'POST', body: JSON.stringify(Object.assign({ pin: S.pin, nome: S.me }, body)) }, 40);
     if (!j.ok) throw new Error(j.errore || 'Errore');
     return j;
   }
@@ -117,12 +128,29 @@
         S.letto = Math.max(0, ...d.avvisi.filter(a => a.id < lim).map(a => a.id)); mem.set('letto', S.letto);
       }
       promemoria(); configuraNativo();
+      S.inCorso = false; render(); return true;
     } catch (e) {
-      if (/PIN/.test(e.message)) { esci(); return toast(e.message); }
-      S.errAgg = !navigator.onLine ? 'telefono offline' : /fetch|network|json|token/i.test(e.message || '') ? 'il motore su Google non risponde' : (e.message || 'errore di connessione');
+      if (/PIN/.test(e.message)) { esci(); toast(e.message); return false; }
+      S.errAgg = !navigator.onLine ? 'telefono offline' : /tempo/.test(e.message || '') ? e.message : /fetch|network|json|token/i.test(e.message || '') ? 'il motore su Google non risponde' : (e.message || 'errore di connessione');
       if (!silenzioso) toast(navigator.onLine ? 'Impossibile aggiornare: ' + e.message : 'Sei offline: dati salvati');
     }
     render();
+    return false;
+  }
+  // Aggiornamento automatico: all'apertura il telefono appena risvegliato spesso non ha ancora la rete,
+  // quindi se il tentativo fallisce si riprova da soli con attese crescenti.
+  const ATTESE = [2, 4, 8, 15, 30, 60, 120];
+  let tentativo = 0, timerAgg = null;
+  let inVolo = false;
+  async function aggiornaAuto() {
+    if (!S.pin || !S.dati || DEMO || inVolo) return;
+    clearTimeout(timerAgg); timerAgg = null;
+    S.inCorso = true; inVolo = true; render();
+    let ok = false;
+    try { ok = await aggiorna(true); } finally { inVolo = false; }
+    if (ok) { tentativo = 0; return; }
+    if (tentativo < ATTESE.length) { timerAgg = setTimeout(aggiornaAuto, ATTESE[tentativo++] * 1000); }
+    else { S.inCorso = false; render(); }
   }
   async function esegui(body, ok) {
     if (S.busy) return;
@@ -176,7 +204,9 @@
     const vecchio = !DEMO && (S.errAgg || !S.aggiornato || Date.now() - S.aggiornato > 3 * 3600000);
     if (vecchio) {
       const quandoAgg = S.aggiornato ? (() => { const d = new Date(S.aggiornato); return d.getDate() + '/' + (d.getMonth() + 1) + ' alle ' + due(d.getHours()) + ':' + due(d.getMinutes()); })() : 'mai';
-      h += `<div class="card stale"><b>⚠️ Dati non aggiornati</b>
+      if (S.inCorso) h += `<div class="card stale" style="border-left-color:#e7b766;background:#fff8ea"><b>⟳ Aggiornamento in corso…</b>
+        <div class="muted">Ultimo aggiornamento: ${esc(quandoAgg)}. Attendo la connessione.</div></div>`;
+      else h += `<div class="card stale"><b>⚠️ Dati non aggiornati</b>
         <div class="muted">Ultimo aggiornamento: ${esc(quandoAgg)}${S.errAgg ? ' · ' + esc(S.errAgg) : ''}. Turni e scambi potrebbero non essere quelli di adesso.</div>
         <div class="actions"><button class="btn light" data-a="ricarica">Riprova</button></div></div>`;
     }
@@ -668,7 +698,7 @@
     if (S.tab !== 'home' && S.pin && S.me) { S.tab = 'home'; render(); return true; }
     return false;
   };
-  window.__riprendi = function () { if (S.pin && S.dati) aggiorna(true); };
+  window.__riprendi = function () { tentativo = 0; setTimeout(aggiornaAuto, 700); };
 
   /* ---------------- avvio ---------------- */
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
@@ -676,6 +706,8 @@
   }
   if (DEMO) S.dati = null;
   render();
-  if (S.pin) aggiorna(!!S.dati);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.pin && S.dati) aggiorna(true); });
+  if (S.pin && !S.dati) aggiorna(false); else if (S.pin) aggiornaAuto();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tentativo = 0; setTimeout(aggiornaAuto, 700); } });
+  window.addEventListener('online', () => { tentativo = 0; setTimeout(aggiornaAuto, 1500); });
+  setInterval(() => { if (!document.hidden && !timerAgg) aggiornaAuto(); }, 5 * 60 * 1000);
 })();
