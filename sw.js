@@ -3,7 +3,7 @@ try {
   importScripts('https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js');
 } catch (e) { /* notifiche non disponibili offline: nessun problema */ }
 
-const CACHE = 'turni-v5';
+const CACHE = 'turni-v6';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'demo-data.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'img/edificio.jpg', 'img/logo.svg', 'fonts/jost-latin-300-normal.woff2', 'fonts/jost-latin-400-normal.woff2',

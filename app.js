@@ -7,7 +7,7 @@
   const DEMO = !CFG.API_URL || /[?&]demo=1/.test(location.search);
   const NATIVO = !!window.Android; // dentro l'app Android (.apk)
   const $app = document.getElementById('app');
-  const VERSIONE = '1.9';
+  const VERSIONE = '2.0';
   const AUTORE = 'Enrico Barina';
 
   /* ---------------- stato e memoria locale ---------------- */
@@ -28,6 +28,7 @@
     installEvt: null,
     notif: mem.get('notif') || (window.Android ? 'on' : 'off'),
     letto: mem.get('letto') || 0,
+    ruolo: mem.get('ruolo') || '',   // 'persona' (PIN personale), 'admin', 'condominio' (PIN comune)
     aggiornato: mem.get('aggiornato') || 0,
     errAgg: '',
     tutti: mem.get('tutti') || 'on',
@@ -111,6 +112,14 @@
     if (!j.ok) throw new Error(j.errore || 'Errore');
     return j;
   }
+  // Chi sta usando l'app, secondo il PIN inserito (lo stabilisce il motore)
+  function applicaIdentita(d) {
+    const io = (d && d.io) || { tipo: 'condominio' };
+    S.ruolo = io.tipo; mem.set('ruolo', S.ruolo);
+    if (io.tipo === 'persona' && S.me !== io.nome) { S.me = io.nome; mem.set('me', S.me); }
+    if (io.tipo === 'admin' && S.adminPin !== S.pin) { S.adminPin = S.pin; mem.set('adminPin', S.pin); }
+    if (io.tipo !== 'admin' && S.adminPin && S.adminPin === S.pin) { S.adminPin = ''; mem.del('adminPin'); }
+  }
   // La data di oggi la decide il telefono, non il server né i dati salvati
   const due = x => String(x).padStart(2, '0');
   const oggiLocale = () => { const d = new Date(); return d.getFullYear() + '-' + due(d.getMonth() + 1) + '-' + due(d.getDate()); };
@@ -121,7 +130,7 @@
       const primo = !S.dati;
       if (d.notifiche && d.notifiche.appId) notifiche.prepara(d.notifiche.appId);
       if (!primo && nuoviAvvisi(d).length > nuoviAvvisi(S.dati || d).length) toast('📣 Nuovo avviso');
-      S.dati = d; mem.set('cache', d);
+      S.dati = d; mem.set('cache', d); applicaIdentita(d);
       if (!S.letto && primo && (d.avvisi || []).length && !mem.get('letto')) {
         // prima apertura: gli avvisi più vecchi di 7 giorni contano come già letti
         const lim = Date.now() - 7 * 86400000;
@@ -158,7 +167,7 @@
     let riuscito = false;
     try {
       const d = await invia(body);
-      S.dati = d; mem.set('cache', d);
+      S.dati = d; mem.set('cache', d); applicaIdentita(d);
       promemoria(); configuraNativo();
       toast(ok); riuscito = true;
     } catch (e) {
@@ -368,8 +377,9 @@
       return `<div class="sheet-bg" data-a="chiudi"><div class="sheet" data-stop>
         <div class="grab"></div>
         <h2 style="margin-top:0">Il tuo profilo</h2>
-        <div class="card"><div class="muted">Sei</div><div style="font-size:20px;font-weight:800">${esc(S.me)}</div>
-          <div class="actions"><button class="btn light" data-a="cambiaNome">Cambia nome</button></div></div>
+        <div class="card"><div class="muted">${S.ruolo === 'admin' ? 'Amministratore · stai operando come' : 'Sei'}</div><div style="font-size:20px;font-weight:800">${esc(S.me)}</div>
+          ${S.ruolo === 'persona' ? '<div class="muted" style="margin-top:6px;font-size:13.5px">Sei entrato con il tuo PIN personale.</div>'
+            : `<div class="actions"><button class="btn light" data-a="cambiaNome">${S.ruolo === 'admin' ? 'Opera per un altro condomino' : 'Cambia nome'}</button></div>`}</div>
         <h2>Notifiche</h2>
         <div class="card">${NATIVO ? (S.notif === 'on'
             ? `<div>🔔 Attivi: alle ${ora()} della sera prima ${S.tutti === 'on' ? 'di ogni raccolta il telefono ti dice cosa si espone e di chi è il turno' : 'di ogni tuo turno il telefono ti avvisa'}, anche ad app chiusa.</div>
@@ -380,10 +390,10 @@
           : `<div>${S.notif === 'on' ? '🔔 Attive: riceverai un avviso quando tocca a te e quando qualcuno chiede uno scambio.' : 'Ricevi un avviso sul telefono quando tocca a te.'}</div>
             ${isIOS() && !standalone() ? '<div class="muted" style="margin-top:6px">Su iPhone le notifiche funzionano solo dopo aver aggiunto l\'app alla schermata Home.</div>' : ''}
             <div class="actions"><button class="btn" data-a="notifiche">${S.notif === 'on' ? 'Riattiva / aggiorna' : 'Attiva notifiche'}</button></div>`}</div>
-        <h2>Amministratore</h2>
+        ${S.ruolo === 'persona' && !S.adminPin ? '' : `<h2>Amministratore</h2>
         <div class="card">${S.adminPin
           ? `<div>Puoi inviare avvisi a tutti i condomini che hanno l'app.</div><div class="actions"><button class="btn" data-a="admin">📣 Scrivi un avviso</button></div>`
-          : `<div class="muted">Riservato a chi gestisce il programma: serve il PIN amministratore.</div><div class="actions"><button class="btn light" data-a="admin">Accedi come amministratore</button></div>`}</div>
+          : `<div class="muted">Riservato a chi gestisce il programma: serve il PIN amministratore.</div><div class="actions"><button class="btn light" data-a="admin">Accedi come amministratore</button></div>`}</div>`}
         <h2>App</h2>
         <div class="card"><div class="muted">${standalone() ? 'App installata ✔' : istruzioniInstall()}</div>
           <div class="actions">${S.installEvt ? '<button class="btn" data-a="installa">Installa</button>' : ''}
@@ -439,7 +449,7 @@
       <div class="tag">Turni rifiuti · ${esc(CFG.NOME_CONDOMINIO || 'Condominio')}</div>
       <div class="sp"></div>
       <div class="panel">
-        <p>Inserisci il PIN del condominio che ti è stato comunicato.</p>
+        <p>Inserisci il tuo PIN personale, quello che ti è stato mandato in privato.</p>
         <input class="pin" id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="••••">
         <div class="err" id="err"></div>
         <button class="btn block" data-a="entra" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Verifico…' : 'Entra'}</button>
@@ -449,7 +459,8 @@
   function vistaNome() {
     return `<div class="center">
       <div class="mini-brand"><img src="img/logo.svg" alt="LEAF"></div>
-      <h1>Chi sei?</h1><div class="muted">Scegli il tuo nome nell'elenco dei turni. Potrai cambiarlo dal profilo.</div>
+      ${S.ruolo === 'admin' ? '<h1>Per chi vuoi operare?</h1><div class="muted">Sei entrato come amministratore: scegli il condomino. Potrai cambiarlo dal profilo.</div>'
+        : '<h1>Chi sei?</h1><div class="muted">Scegli il tuo nome nell\'elenco dei turni. Potrai cambiarlo dal profilo.</div>'}
       <div class="names">${S.dati.condomini.map(c => `<button data-a="scegli" data-n="${esc(c.nome)}">${esc(c.nome)}${c.palazzina ? `<small>Edificio ${esc(c.palazzina)}</small>` : ''}</button>`).join('')}</div>
       ${credito()}</div>`;
   }
@@ -525,7 +536,7 @@
     S.busy = true; render();
     try {
       const d = await carica(pin);
-      S.pin = pin; S.dati = d; S.errAgg = ""; S.aggiornato = Date.now(); mem.set("aggiornato", S.aggiornato); mem.set('pin', pin); mem.set('cache', d);
+      S.pin = pin; S.dati = d; applicaIdentita(d); S.errAgg = ""; S.aggiornato = Date.now(); mem.set("aggiornato", S.aggiornato); mem.set('pin', pin); mem.set('cache', d);
       configuraNativo();
     } catch (e) {
       S.busy = false; render();
@@ -535,8 +546,8 @@
     S.busy = false; render();
   }
   function esci() {
-    ['pin', 'me', 'cache'].forEach(mem.del);
-    S.pin = DEMO ? 'demo' : ''; S.me = ''; S.dati = null; S.sheet = null;
+    ['pin', 'me', 'cache', 'ruolo', 'adminPin'].forEach(mem.del);
+    S.pin = DEMO ? 'demo' : ''; S.me = ''; S.dati = null; S.sheet = null; S.ruolo = ''; S.adminPin = '';
     if (DEMO) aggiorna(); else render();
   }
 
